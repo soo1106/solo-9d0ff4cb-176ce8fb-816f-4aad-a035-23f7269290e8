@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ group.name }} · 分组名单</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<main>
+  <h1>分组名单 · {{ group.name }}</h1>
+
+  <div class="status {{ mode }}">
+    {% if mode == 'staging' %}
+      当前查看<b>恢复准备库</b>中的该分组；启用或取消恢复都会换库。
+    {% else %}
+      当前查看<b>活动库</b>中的该分组。
+    {% endif %}
+  </div>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+      <p class="flash {{ category }}">{{ message }}</p>
+    {% endfor %}
+  {% endwith %}
+
+  {% if continued %}
+    <p class="flash ok">已在新库的同名分组「{{ group.name }}」中接着查：
+      从工号大于 <b>{{ after }}</b> 的在册成员开始，按当前成员关系显示。</p>
+  {% endif %}
+
+  <section class="card">
+    <div class="pager-head">
+      <p class="hint">
+        按工号从小到大，每页至多 {{ page_size }} 人。
+        {% if after %}本页从工号大于 <b>{{ after }}</b> 的成员开始。{% else %}本页从第一名成员开始。{% endif %}
+      </p>
+      <a class="back-link" href="{{ url_for('index') }}">← 返回选组入口</a>
+    </div>
+
+    <table>
+      <thead>
+        <tr><th>员工编号</th><th>姓名</th><th>操作</th></tr>
+      </thead>
+      <tbody>
+        {% for m in members %}
+        <tr>
+          <td>{{ m.employee_no }}</td>
+          <td>{{ m.name }}</td>
+          <td>
+            <form method="post" action="{{ url_for('remove') }}" class="inline">
+              <input type="hidden" name="employee_no" value="{{ m.employee_no }}">
+              <input type="hidden" name="return_to" value="{{ request.full_path }}">
+              <button type="submit" class="danger small">除名</button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="3" class="empty">该分组当前没有成员</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div class="pager">
+      <a class="back-link"
+         href="{{ url_for('group_members', group_name=group.name, epoch=epoch) }}">↺ 回到本组第一页</a>
+      {% if next_after %}
+      <a class="next-link"
+         href="{{ url_for('group_members', group_name=group.name, after=next_after, epoch=epoch) }}">
+        下一页：工号大于 {{ next_after }} 的成员 →
+      </a>
+      {% else %}
+      <span class="empty">没有更多成员了</span>
+      {% endif %}
+    </div>
+    <p class="hint">翻页只带“组名 + 上一页尾工号 + 库版本”，取页只读这一页需要的成员，
+      不扫描前面的记录，也不排序整个分组。</p>
+  </section>
+</main>
+</body>
+</html>

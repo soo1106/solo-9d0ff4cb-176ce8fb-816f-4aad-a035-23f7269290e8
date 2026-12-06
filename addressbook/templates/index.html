@@ -86,21 +86,16 @@
   </section>
 
   <section class="card">
-    <h2>分组</h2>
+    <h2>分组 <span class="count">{{ groups|length }} 个</span></h2>
+    <p class="hint">点组名打开名单，按工号从小到大分页查看，每页至多 {{ page_size }} 人。</p>
     <ul class="groups">
       {% for g in groups %}
-      <li>
-        <b>{{ g.name }}</b>
-        <span class="count">{{ g.members|length }}</span>
-        {% if g.members %}
-        <div class="members">
-          {% for m in g.members %}
-          <span class="tag">{{ m.employee_no }} {{ m.name }}</span>
-          {% endfor %}
-        </div>
-        {% else %}
-        <div class="empty">无成员</div>
-        {% endif %}
+      <li id="group-{{ loop.index }}">
+        <a class="group-link"
+           href="{{ url_for('group_members', group_name=g.name, epoch=epoch) }}">
+          <b>{{ g.name }}</b>
+        </a>
+        <span class="count">{{ g.member_count }} 人</span>
       </li>
       {% else %}
       <li class="empty">暂无分组</li>

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>数据库已切换 · 通讯录</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<main>
+  <h1>翻页链接来自旧库</h1>
+
+  <div class="status staging">
+    通讯录数据库已经切换（进入恢复准备、取消恢复或启用恢复后会换库）。
+    你打开的是换库前生成的旧翻页链接，为避免把两个库的数据混在一起，请先确认再继续。
+  </div>
+
+  <section class="card">
+    <h2>旧链接的内容</h2>
+    <ul class="notice-list">
+      <li>分组名：<b>{{ group_name }}</b></li>
+      <li>上一页尾工号：<b>{{ after or '（第一页，无游标）' }}</b></li>
+      <li>旧库版本：<code>{{ old_epoch[:12] }}…</code></li>
+      <li>当前库版本：<code>{{ epoch[:12] }}…</code></li>
+    </ul>
+
+    <p class="hint">确认后将在<b>当前库</b>按组名查找同名分组（不依赖分组的内部编号），
+      并从工号大于“上一页尾工号”的在册成员开始取下一页，按当前成员关系显示。
+      当前库若没有同名分组，会回到选组入口。</p>
+
+    <div class="notice-actions">
+      <a class="button-like"
+         href="{{ url_for('group_members', group_name=group_name, after=after,
+                          epoch=epoch, continue=1) }}">
+        确认：在新库「{{ group_name }}」中接着查
+      </a>
+      <a class="button-like secondary" href="{{ url_for('index') }}">回到选组入口</a>
+    </div>
+  </section>
+</main>
+</body>
+</html>

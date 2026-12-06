@@ -24,6 +24,7 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import uuid
 from datetime import datetime, timezone
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +36,9 @@ BACKUP_REPO = os.path.join(DATA_DIR, "backups")
 STATE_FILE = os.path.join(DATA_DIR, "state.json")
 
 SCHEMA_PATH = os.path.join(BASE_DIR, "schema.sql")
+
+# 分组名单每页最多展示的成员数
+PAGE_SIZE = 20
 
 _lock = threading.RLock()
 
@@ -114,6 +118,32 @@ def _mode_of(state):
     return state.get("mode") or "idle"
 
 
+def view_epoch():
+    """当前查看库的版本号。
+
+    换库（进入恢复准备、取消、启用恢复，以及启动时处理中断换库）都会换一个
+    新的 epoch。名单翻页链接带着生成它时的 epoch，再次访问时与当前值比对，
+    即可判断“这条旧链接是不是换库前留下的”。
+    首次（没有状态文件时）生成一个稳定值并落盘，之后整个进程生命周期保持。
+    """
+    state = _read_state()
+    epoch = state.get("view_epoch")
+    if epoch:
+        return epoch
+    epoch = uuid.uuid4().hex
+    state["view_epoch"] = epoch
+    _write_state(state)
+    return epoch
+
+
+def _bump_epoch(state):
+    """换库后让查看库版本号变化，并随状态一起落盘。"""
+    state = dict(state or {})
+    state["view_epoch"] = uuid.uuid4().hex
+    _write_state(state)
+    return state
+
+
 # ---------------------------------------------------------------- 查询
 
 def get_directory(conn):
@@ -133,6 +163,54 @@ def get_groups(conn):
         )]
         groups.append({"id": g["id"], "name": g["name"], "members": members})
     return groups
+
+
+def list_groups_with_counts(conn):
+    """首页用：只取分组本身与成员计数，不读出任何成员明细。"""
+    return [dict(r) for r in conn.execute(
+        "SELECT g.id, g.name, COUNT(gm.employee_id) AS member_count "
+        "FROM groups g "
+        "LEFT JOIN group_members gm ON gm.group_id = g.id "
+        "GROUP BY g.id, g.name ORDER BY g.name"
+    )]
+
+
+def find_group_by_name(conn, name):
+    """按组名找分组（换库后续查以组名为准，不依赖内部 id）。找不到返回 None。"""
+    if name is None:
+        return None
+    row = conn.execute(
+        "SELECT id, name FROM groups WHERE name = ?", (name,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+def get_group_members_page(conn, group_id, after_no="", limit=PAGE_SIZE):
+    """只读本页成员：按工号升序，取工号严格大于 after_no 的前 limit 人。
+
+    执行计划（employees.employee_no 唯一索引 + group_members 主键覆盖索引，
+    两者在活动库与标准备份中都天然存在）：
+        SEARCH e USING INDEX ... (employee_no>?)
+        SEARCH gm USING COVERING INDEX ... (group_id=? AND employee_id=?)
+    即从游标位置沿员工编号索引顺序扫描，命中本组成员就收集，凑满 limit 即停；
+    不排序、不偏移、不回看游标之前的记录，深页读量与页码无关。
+    返回 {"members": [...], "next_after": 本页尾工号或 None}。
+    """
+    after_no = after_no or ""
+    rows = conn.execute(
+        "SELECT e.id, e.employee_no, e.name "
+        "FROM employees e "
+        "CROSS JOIN group_members gm "
+        "  ON gm.employee_id = e.id AND gm.group_id = ? "
+        "WHERE e.employee_no > ? "
+        "ORDER BY e.employee_no LIMIT ?",
+        (group_id, after_no, int(limit)),
+    ).fetchall()
+    members = [dict(r) for r in rows]
+    return {
+        "members": members,
+        "next_after": members[-1]["employee_no"] if members else None,
+    }
 
 
 def read_removals(conn):
@@ -421,7 +499,7 @@ def stage_restore(file_obj_or_path):
             backup_path = os.path.join(BACKUP_REPO, "incoming-%s.db" % stamp)
             # 归档的是已剔除 removals 的标准备份，而非原始上传文件
             shutil.copyfile(STAGING_DB, backup_path)
-            _write_state({
+            _bump_epoch({
                 "mode": "staging",
                 "staged_at": _now(),
                 "backup_path": backup_path,
@@ -448,7 +526,7 @@ def cancel_restore():
         if _mode_of(_read_state()) != "staging":
             raise RestoreError("没有准备中的恢复备份")
         _clear_staging()
-        _write_state({"mode": "idle", "cancelled_at": _now()})
+        _bump_epoch({"mode": "idle", "cancelled_at": _now()})
 
 
 # ---------------------------------------------------------------- 清理 / 换库
@@ -567,7 +645,7 @@ def activate_restore():
         except Exception as exc:
             # 原库尚未被替换或已替换但清理未完成；重启后由 startup_recovery 收尾
             raise RestoreError("启用中断：%s；重启后会继续用原库或完成清理" % exc)
-        _write_state({
+        _bump_epoch({
             "mode": "idle",
             "last_restore": _now(),
             "backup_path": intent.get("backup_path"),
@@ -595,7 +673,7 @@ def startup_recovery():
             _clear_staging()
             _finalize_active(_ledger_locked())
             recovered = "preparation"
-            _write_state({
+            _bump_epoch({
                 "mode": "idle",
                 "recovered_from_interruption": True,
                 "interrupted_at": "preparation",
@@ -612,7 +690,7 @@ def startup_recovery():
                 # 切库已完成（staging 已被替换为活动库）
                 recovered = "after_switch"
             _finalize_active(removed)
-            _write_state({
+            _bump_epoch({
                 "mode": "idle",
                 "recovered_from_interruption": True,
                 "interrupted_at": recovered,

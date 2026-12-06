@@ -1,9 +1,19 @@
-"""通讯录恢复页（Flask）。"""
+"""通讯录恢复页（Flask）。
+
+分组名单采用 keyset 分页（按工号升序、每页至多 core.PAGE_SIZE 人）：
+  * 首页只列分组与成员计数，不读任何成员明细；
+  * 翻页链接只带“组名 + 上一页尾工号 after + 生成链接时的库版本 epoch”，
+    取页 SQL 从 after 之后沿员工编号索引读取，不排序、不偏移、不回看；
+  * 换库（准备/取消/启用恢复，含中断重开后的换库）会让 epoch 变化，
+    旧链接先提示“已换库”，值班员确认后续查新库同名分组；新库无同名组
+    则回到选组入口。
+"""
 
 import os
 import threading
 
-from flask import Flask, flash, redirect, render_template, request, url_for
+from flask import (Flask, flash, redirect, render_template, request,
+                   url_for)
 
 from . import core
 
@@ -54,6 +64,18 @@ def basename(path):
     return os.path.basename(path or "")
 
 
+def _redirect_back(anchor_group=None):
+    """除名等操作后回到来源页（保留分页位置），默认回首页选组入口。"""
+    target = request.form.get("return_to") or request.referrer
+    if target:
+        # 只接受站内路径，避免被引到外站
+        if target.startswith("/") and not target.startswith("//"):
+            return redirect(target)
+    if anchor_group:
+        return redirect(url_for("index", _anchor="group-%s" % anchor_group))
+    return redirect(url_for("index"))
+
+
 @app.route("/")
 def index():
     # 与启用/取消恢复串行，避免读库时正被换库
@@ -62,7 +84,8 @@ def index():
         conn = _view_conn()
         try:
             directory = core.get_directory(conn)
-            groups = core.get_groups(conn)
+            # 首页只取分组与计数，不一次读出所有组成员
+            groups = core.list_groups_with_counts(conn)
             view_removals = core.read_removals(conn)
         finally:
             conn.close()
@@ -79,9 +102,60 @@ def index():
             pending = [r for r in live if r["employee_no"] not in staged_nos]
 
         state = core.current_state()
+        epoch = core.view_epoch()
     return render_template(
         "index.html", mode=mode, directory=directory, groups=groups,
-        removals=view_removals, pending=pending, state=state)
+        removals=view_removals, pending=pending, state=state, epoch=epoch,
+        page_size=core.PAGE_SIZE)
+
+
+@app.route("/groups/<path:group_name>")
+def group_members(group_name):
+    """分组名单页：keyset 取一页成员，并处理换库后的旧链接。"""
+    after = (request.args.get("after") or "").strip()
+    link_epoch = (request.args.get("epoch") or "").strip()
+    confirmed = request.args.get("continue") == "1"
+    limit = core.PAGE_SIZE
+
+    with core._lock:
+        mode = _mode()
+        current_epoch = core.view_epoch()
+        conn = _view_conn()
+        try:
+            group = core.find_group_by_name(conn, group_name)
+
+            # 新库（当前查看库）没有同名组：回到选组入口并提示
+            if group is None:
+                flash("当前库中没有名为「%s」的分组，已回到选组入口。"
+                      % group_name, "error")
+                return redirect(url_for("index"))
+
+            # 旧翻页链接：链接带的 epoch 与当前库不一致，先提示换库
+            if link_epoch and link_epoch != current_epoch:
+                return render_template(
+                    "switch_notice.html",
+                    mode=mode, group_name=group_name, after=after,
+                    old_epoch=link_epoch, epoch=current_epoch,
+                    page_size=limit)
+
+            # 正常取页，或确认“在新库接着查”后的取页
+            page = core.get_group_members_page(conn, group["id"], after, limit)
+        finally:
+            conn.close()
+
+    members = page["members"]
+    next_after = page["next_after"]
+    if not members and after:
+        # 游标之后已无成员（例如页尾人员被除名且后续无人）：提示并回到本组首页
+        flash("工号 %s 之后当前已无在册成员，已回到该分组名单开头。" % after, "ok")
+        return redirect(url_for("group_members", group_name=group_name,
+                                epoch=current_epoch))
+
+    return render_template(
+        "group_members.html",
+        mode=mode, group=group, members=members, after=after,
+        next_after=next_after, epoch=current_epoch, page_size=limit,
+        continued=confirmed and bool(link_epoch) and after != "")
 
 
 @app.post("/remove")
@@ -89,7 +163,7 @@ def remove():
     employee_no = request.form.get("employee_no", "").strip()
     if not employee_no:
         flash("请填写员工编号", "error")
-        return redirect(url_for("index"))
+        return _redirect_back()
     try:
         if _mode() == "staging":
             name = core.staging_remove(employee_no)
@@ -99,13 +173,13 @@ def remove():
             scope = "活动库"
     except core.RestoreError as exc:
         flash(str(exc), "error")
-        return redirect(url_for("index"))
+        return _redirect_back()
     if name is None:
         flash("没有找到员工编号 %s" % employee_no, "error")
     else:
         flash("已在%s除名 %s（%s），成员关系一并删除"
               % (scope, name, employee_no), "ok")
-    return redirect(url_for("index"))
+    return _redirect_back()
 
 
 @app.post("/restore/stage")
