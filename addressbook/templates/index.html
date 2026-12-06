@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>通讯录恢复</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<main>
+  <h1>通讯录恢复</h1>
+
+  <div class="status {{ mode }}">
+    {% if mode == 'staging' %}
+      当前在<b>恢复准备库</b>：以下是待启用备份中的名录与分组。启用时先清除已除名员工，
+      再切换到该库；期间办成的除名同样生效。
+    {% elif mode == 'switching' %}
+      上一次切换中断，正在恢复。
+    {% else %}
+      当前使用<b>活动库</b>。上传备份并核对后可启用恢复库。
+    {% endif %}
+  </div>
+
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
+      <p class="flash {{ category }}">{{ message }}</p>
+    {% endfor %}
+  {% endwith %}
+
+  <section class="card">
+    <h2>恢复</h2>
+    {% if mode == 'idle' %}
+    <form method="post" action="{{ url_for('restore_stage') }}"
+          enctype="multipart/form-data" class="inline">
+      <input type="file" name="backup" accept=".db,.sqlite,.sqlite3" required>
+      <button type="submit">上传并准备恢复</button>
+    </form>
+    <p class="hint">备份损坏或结构不符时不会切换，继续使用原库。</p>
+    {% elif mode == 'staging' %}
+    <form method="post" action="{{ url_for('restore_activate') }}" class="inline">
+      <button type="submit">启用恢复库</button>
+    </form>
+    <form method="post" action="{{ url_for('restore_cancel') }}" class="inline">
+      <button type="submit" class="secondary">取消恢复</button>
+    </form>
+    {% if state.backup_path %}
+      <p class="hint">来源备份：{{ state.backup_path|basename }}</p>
+    {% endif %}
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>除名</h2>
+    <form method="post" action="{{ url_for('remove') }}" class="inline">
+      <input type="text" name="employee_no" placeholder="员工编号" required>
+      <button type="submit" class="danger">除名</button>
+    </form>
+    <p class="hint">除名会删除该员工及其全部分组成员关系；除名记录保留在活动库，不进入备份。</p>
+    {% if pending %}
+      <p class="warn">准备期间的除名记录（启用时按这些编号清除）：</p>
+      <ul>
+        {% for r in pending %}
+        <li>{{ r.employee_no }} {{ r.employee_name or '' }} · {{ r.removed_at }}</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>员工名录 <span class="count">{{ directory|length }}</span></h2>
+    <table>
+      <thead>
+        <tr><th>员工编号</th><th>姓名</th><th>职位</th><th>电话</th><th>邮箱</th></tr>
+      </thead>
+      <tbody>
+        {% for e in directory %}
+        <tr>
+          <td>{{ e.employee_no }}</td><td>{{ e.name }}</td>
+          <td>{{ e.title or '' }}</td><td>{{ e.phone or '' }}</td><td>{{ e.email or '' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty">暂无员工</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>分组</h2>
+    <ul class="groups">
+      {% for g in groups %}
+      <li>
+        <b>{{ g.name }}</b>
+        <span class="count">{{ g.members|length }}</span>
+        {% if g.members %}
+        <div class="members">
+          {% for m in g.members %}
+          <span class="tag">{{ m.employee_no }} {{ m.name }}</span>
+          {% endfor %}
+        </div>
+        {% else %}
+        <div class="empty">无成员</div>
+        {% endif %}
+      </li>
+      {% else %}
+      <li class="empty">暂无分组</li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  <section class="card">
+    <h2>已除名记录 <span class="count">{{ removals|length }}</span></h2>
+    <p class="hint">除名记录只存在活动库，备份中不含此表。</p>
+    <ul>
+      {% for r in removals %}
+      <li>{{ r.employee_no }} {{ r.employee_name or '' }} · {{ r.removed_at }}</li>
+      {% else %}
+      <li class="empty">暂无</li>
+      {% endfor %}
+    </ul>
+  </section>
+</main>
+</body>
+</html>
